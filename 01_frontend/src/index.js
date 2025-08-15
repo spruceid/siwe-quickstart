@@ -1,40 +1,72 @@
+// -------------------------------------------------------------
+//  SIWE + OPT Demo Frontend
+// -------------------------------------------------------------
 import { BrowserProvider } from 'ethers';
-import { SiweMessage } from 'siwe';
+import { SiweMessage }     from 'siwe';
 
-const scheme = window.location.protocol.slice(0, -1);
-const domain = window.location.host;
-const origin = window.location.origin;
+const apiBase = 'http://localhost:3000';
+const origin  = window.location.origin;       // http://localhost:8080
+const domain  = window.location.host;         // localhost:8080
 const provider = new BrowserProvider(window.ethereum);
 
-function createSiweMessage (address, statement) {
-  const message = new SiweMessage({
-    scheme,
-    domain,
-    address,
-    statement,
-    uri: origin,
-    version: '1',
-    chainId: '1'
-  });
-  return message.prepareMessage();
+// —— helper: GET /nonce ————————————————————————————————
+async function fetchNonceAndOpt () {
+  const res = await fetch(`${apiBase}/nonce`, { credentials: 'include' });
+  if (!res.ok) throw new Error('Cannot get nonce');
+  return res.json();                          // {nonce,opt}
 }
 
-function connectWallet () {
-  provider.send('eth_requestAccounts', [])
-    .catch(() => console.log('user rejected request'));
+// —— helper: 构造含 OPT 的 SIWE message ————————————————
+function buildSiweMessage (address, nonce, opt) {
+  const msg = new SiweMessage({
+    domain,
+    address,
+    statement: 'Sign in with Ethereum to the demo.',
+    uri: origin,
+    version: '1',
+    chainId: 1,
+    nonce,
+    resources: [`origin-proof:${opt}`]
+  });
+  return msg.prepareMessage();
+}
+
+// —— UI actions ————————————————————————————————
+async function connectWallet () {
+  await provider.send('eth_requestAccounts', []);
+  alert('Wallet connected');
 }
 
 async function signInWithEthereum () {
-  const signer = await provider.getSigner();
-  const message = createSiweMessage(
-      signer.address, 
-      'Sign in with Ethereum to the app.'
-    );
-  console.log(await signer.signMessage(message));
+  try {
+    // (1) nonce + opt
+    const { nonce, opt } = await fetchNonceAndOpt();
+
+    // (2) wallet 签名
+    const signer   = await provider.getSigner();
+    const address  = await signer.getAddress();
+    const message  = buildSiweMessage(address, nonce, opt);
+    const signature = await signer.signMessage(message);
+
+    // (3) POST /verify
+    const res = await fetch(`${apiBase}/verify`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', Origin: apiBase },
+      body: JSON.stringify({ message, signature })
+    });
+
+    if (res.ok) {
+      alert('✅ Logged-in — SIWE & OPT verified');
+    } else {
+      alert('❌ Login failed: ' + (await res.text()));
+    }
+  } catch (e) {
+    console.error(e);
+    alert('Error: ' + e.message);
+  }
 }
 
-// Buttons from the HTML page
-const connectWalletBtn = document.getElementById('connectWalletBtn');
-const siweBtn = document.getElementById('siweBtn');
-connectWalletBtn.onclick = connectWallet;
-siweBtn.onclick = signInWithEthereum;
+// —— 绑定按钮 ————————————————————————————————
+document.getElementById('connectWalletBtn').onclick = connectWallet;
+document.getElementById('siweBtn').onclick          = signInWithEthereum;
